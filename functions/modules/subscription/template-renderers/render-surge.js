@@ -143,20 +143,16 @@ function buildProxyGroupLine(group) {
     const members = (['url-test', 'fallback', 'load-balance'].includes(type)
         ? rawMembers.filter(member => !['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS'].includes(String(member).toUpperCase()))
         : rawMembers).join(', ');
-    const filter = Array.isArray(group.filters) && group.filters.length > 0 ? group.filters.join('|') : '';
-    const tolerance = group.options?.tolerance;
-    if (type === 'url-test') {
-        const base = filter ? `${group.name} = url-test, policy-path=${filter}, url=${group.options?.url || 'http://www.gstatic.com/generate_204'}, interval=${group.options?.interval || 300}` : `${group.name} = url-test, ${members}, url=${group.options?.url || 'http://www.gstatic.com/generate_204'}, interval=${group.options?.interval || 300}`;
-        return tolerance ? `${base}, tolerance=${tolerance}` : base;
+    // 正则已经展开成成员列表，Surge 的 policy-path 只接受外部文件或 URL。
+    const hasFilters = Array.isArray(group.filters) && group.filters.length > 0;
+    if (type === 'url-test' || type === 'fallback' || (type === 'load-balance' && hasFilters)) {
+        const url = group.options?.url || 'http://www.gstatic.com/generate_204';
+        const interval = group.options?.interval || 300;
+        const base = `${group.name} = ${type}, ${members}, url=${url}, interval=${interval}`;
+        const tolerance = group.options?.tolerance;
+        return type !== 'load-balance' && tolerance ? `${base}, tolerance=${tolerance}` : base;
     }
-    if (type === 'fallback') {
-        const base = filter ? `${group.name} = fallback, policy-path=${filter}, url=${group.options?.url || 'http://www.gstatic.com/generate_204'}, interval=${group.options?.interval || 300}` : `${group.name} = fallback, ${members}, url=${group.options?.url || 'http://www.gstatic.com/generate_204'}, interval=${group.options?.interval || 300}`;
-        return tolerance ? `${base}, tolerance=${tolerance}` : base;
-    }
-    if (type === 'load-balance') {
-        return filter ? `${group.name} = load-balance, policy-path=${filter}, url=${group.options?.url || 'http://www.gstatic.com/generate_204'}, interval=${group.options?.interval || 300}` : `${group.name} = load-balance, ${members}`;
-    }
-    return `${group.name} = select, ${members}`;
+    return `${group.name} = ${type === 'load-balance' ? type : 'select'}, ${members}`;
 }
 
 function buildRuleLine(rule) {
