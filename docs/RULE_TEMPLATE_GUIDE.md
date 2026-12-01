@@ -1,8 +1,28 @@
 # MiSub 自定义规则模板指南
 
-在"设置 → 服务集成"里，除了内置模板与远程模板，你还能维护一份本地的**自定义规则模板**：用一段 **INI（ACL4SSR / subconverter 风格）** 声明式地定义策略组与分流规则，由内置引擎翻译成各客户端（Clash / Sing-Box / Surge / Loon / Quantumult X / Egern）对应的语法。
+在「设置 → 服务集成」里可以维护本地自定义规则模板。同一个 `custom:<id>` 可以保存两份内容：**通用 INI** 定义跨客户端的策略组和规则，**Clash / Mihomo YAML** 提供一份完整的 Mihomo 配置。两个版本可任选其一，也可以一起保存。
 
-> 这是 subconverter/ACL4SSR 那套 `.ini` 配置的一个**受限子集**：由服务端解析、翻译并生成，**不下载也不执行任何外部脚本**。它只描述“**策略组 + 规则**”，节点由订阅本身提供，模板里**不写节点**。与"远程模板"（填一个 URL）不同，自定义模板**保存在本地存储**，通过 `custom:<id>` 引用；与"内置模板"不同，它的内容完全由你掌控。
+MiSub 按订阅组设置选定模板；订阅组继承全局时才使用全局模板。Mihomo 在选定的模板里优先用 YAML，没有 YAML 就用 INI。其他客户端用 INI；如果模板只有 YAML，它们会照常使用自己的内置规则等级。复制链接时可选 **Mihomo**（`?target=mihomo`），无需依赖客户端上报的名称。
+
+### Clash / Mihomo YAML
+
+选择编辑器的「Clash / Mihomo YAML」标签页，可以直接填写 `dns`、`hosts`、`sniffer`、`tun`、`rule-providers`、`sub-rules` 和其他 Mihomo 配置。MiSub 仅注入当前订阅的节点，模板不能定义顶层 `proxies` 或 `proxy-providers`（可以保留 `[]` 或 `{}` 空占位）。策略组可以引用已有节点、策略组或 `DIRECT`，也可以用 `include-all-proxies` 和 `filter`。
+
+```yaml
+mode: rule
+proxy-groups:
+  - name: 节点选择
+    type: select
+    include-all-proxies: true
+    empty-fallback: DIRECT
+rules:
+  - IP-CIDR,192.0.2.0/24,DIRECT,no-resolve
+  - MATCH,节点选择
+```
+
+YAML 不会与 INI 或内置规则叠加。缺少 `rules` 或 `proxy-groups` 时，MiSub 不补这些字段。YAML 原文中的设置会随订阅发给客户端，请仅填写适合随订阅共享的内容。MiSub 不会请求模板里列出的规则集地址。客户端或其核心版本决定哪些字段实际生效。
+
+以下各节介绍通用 INI（ACL4SSR / subconverter 风格）。INI 由内置引擎翻译为 Clash、Sing-box、Surge、Loon、Quantumult X 或 Egern 配置。
 
 实现位置：
 - `functions/modules/rule-template-handler.js` — 模板的读写、校验与解析（`normalizeCustomRuleTemplates` / `listRuleTemplates` / `resolveRuleTemplateSource`）
@@ -39,8 +59,8 @@ custom_proxy_group=🐟 漏网之鱼`select`[]🚀 节点选择`[]DIRECT
 上例定义了 4 个策略组和 3 条分流：中国大陆 IP 直连、拉取远程广告列表拦截、其余流量走“漏网之鱼→节点选择”。`♻️ 自动选择` 用 `.*` 收纳全部节点做延迟测速。
 
 **保存门槛（会被静默丢弃或拒绝的情况）**：
-- 内容**必须包含** `[custom]`、`[proxy group]`、`[rule]`、`[ruleset]`、`[proxy]` 之一的段头（`hasIniShape` 校验），否则该条不会被保存。
-- 单个模板内容 ≤ **128 KB**；模板总数 ≤ **50** 个（超出的被截断）。
+- INI 内容**必须包含** `[custom]`、`[proxy group]`、`[rule]`、`[ruleset]`、`[proxy]` 之一的段头；只使用 YAML 时可以将 INI 留空。
+- 每个模板的 INI 和 YAML 合计最多 **128 × 1024 字符**；一次最多保存 **50** 个模板，请求大小最多 **1 MiB**。
 - `enabled` 关闭的模板可以保存，但**引用时会被跳过**（`custom:<id>` 解析不到）。
 
 ## 2. 模板的整体结构
@@ -179,8 +199,8 @@ RULE-SET,STREAM,🎬 流媒体
 | 其它（URL） | `remote` | 远程模板 URL |
 
 - **优先级**：订阅组自身的“核心配置”覆盖全局默认；不填则继承全局。
-- **关闭内置规则等级**：一旦使用 `custom`（或 `remote`）模板，内置规则等级会被强制设为 `none`，即**不再叠加** `std`/`full` 那套内置分流，最终规则**完全以你的模板为准**。所以自定义模板要自带兜底（`[]FINAL` 或 `MATCH`），否则未匹配流量无归属。
-- 自定义模板对 **Clash / Sing-Box / Surge / Loon / Quantumult X / Egern** 六种内置目标都生效；`base64` / `v2ray` 等纯节点列表目标不使用模板。
+- **关闭内置规则等级**：实际使用自定义模板时，模板规则不与 `std`/`full` 的内置分流叠加。推荐显式写兜底（`[]FINAL` 或 `MATCH`）。
+- 通用 INI 对 **Clash / Sing-box / Surge / Loon / Quantumult X / Egern** 六种内置目标生效。YAML 版本只用于 Mihomo。纯节点请求不套用本地自定义模板。
 
 ## 8. 完整示例
 
@@ -238,6 +258,6 @@ MATCH,🚀 节点选择
 - **`custom_proxy_group` 片段**：`[]成员`、`.*`/`(正则)` 过滤器、`http(s)://` 测速 URL、`间隔` / `间隔,,容差`。
 - **`ruleset=` 来源**：`[]内联规则`（如 `[]GEOIP,CN`、`[]FINAL`）或 `http(s)://` 远程列表。
 - **`RULE-SET` 内置标识符**：`ADS` / `AI` / `STREAM` / `SOCIAL` / `APPLE` / `MICROSOFT` / `geoip-cn`。
-- **引用**：`custom:<id>`；使用后内置规则等级强制为 `none`，规则以模板为准，需自带兜底。
+- **引用**：`custom:<id>`；实际套用模板时规则以模板为准，建议自带兜底。
 
 如需节点级过滤/改名/改写，另见 `docs/OPERATOR_DSL_GUIDE.md`；模板与生成流程总览见 `docs/architecture.md` 与 `docs/subscription-request-flow.md`。

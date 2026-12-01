@@ -1,3 +1,4 @@
+import yaml from 'js-yaml';
 import { StorageFactory } from '../../storage-adapter.js';
 import { migrateConfigSettings, formatBytes, migrateProfileIds, base64EncodeUtf8 } from '../utils.js';
 import { generateCombinedNodeList, buildSubscriptionFilterFingerprint } from '../../services/subscription-service.js';
@@ -10,7 +11,7 @@ import { resolveRequestContext } from './request-context.js';
 import { resolveNodeListWithCache } from './cache-manager.js';
 import { ProcessorService } from '../../services/processor-service.js';
 import { logAccessSuccess, shouldSkipLogging as shouldSkipAccessLog } from './access-logger.js';
-import { isBrowserAgent, determineTargetFormat, isMetaCore, isHiddifyAgent } from './user-agent-utils.js'; // [Added] Import centralized util
+import { isBrowserAgent, determineTargetFormat, isMetaCore, isHiddifyAgent, isExplicitMihomoTarget } from './user-agent-utils.js';
 import { authMiddleware } from '../auth-middleware.js';
 import { transformBuiltinSubscription } from './transformer-factory.js';
 import { fetchTransformTemplate } from './transform-template-cache.js';
@@ -56,8 +57,12 @@ export function extractProxySectionFromBuiltin(content, targetFormat) {
     if (typeof content !== 'string' || content.trim() === '') return '';
 
     if (targetFormat === 'clash') {
-        const match = content.match(/proxies:\s*\n([\s\S]*?)\n\nproxy-groups:/i);
-        return match ? match[1].trim() : '';
+        try {
+            const proxies = yaml.load(content)?.proxies;
+            return Array.isArray(proxies) ? yaml.dump(proxies, { noRefs: true, lineWidth: -1 }).trimEnd() : '';
+        } catch {
+            return '';
+        }
     }
 
     if (targetFormat.startsWith('surge') || targetFormat === 'loon') {
@@ -389,7 +394,7 @@ export function resolveBuiltinRequestOptions({ searchParams, userAgent = '' } = 
     return {
         userAgent,
         searchParams: searchParams || new URLSearchParams(''),
-        hiddifyCompatible: isHiddifyAgent(userAgent)
+        hiddifyCompatible: isHiddifyAgent(userAgent) && !isExplicitMihomoTarget(searchParams)
     };
 }
 
@@ -615,17 +620,13 @@ export async function handleMisubRequest(context) {
         : globalTemplateUrl;
     const templateSource = resolveTemplateSource(templateUrl);
 
-    // [逻辑统一] 规则等级：URL 参数 > 订阅组设置 > 全局设置 > 默认值 (std)
-    // [重要变更] 如果使用了远程自定义配置 (templateSource.kind === 'remote')，则完全禁用内置等级 (强制为 none)
+    // 本地模板等到选定可用格式后再关闭内置规则等级。
     const resolvedProfileLevel = currentProfile?.ruleLevel || currentProfile?.clashRuleLevel || '';
     const resolvedGlobalLevel = config.ruleLevel || config.clashRuleLevel || 'std';
     
-    let ruleLevel;
-    if (templateSource.kind === 'remote' || templateSource.kind === 'custom') {
-        ruleLevel = 'none';
-    } else {
-        ruleLevel = url.searchParams.get('level') || url.searchParams.get('ruleLevel') || resolvedProfileLevel || resolvedGlobalLevel;
-    }
+    const ruleLevel = templateSource.kind === 'remote'
+        ? 'none'
+        : url.searchParams.get('level') || url.searchParams.get('ruleLevel') || resolvedProfileLevel || resolvedGlobalLevel;
 
     // === 缓存机制：快速响应客户端请求 ===
     // emoji 状态会烤进缓存的节点文本，必须并入缓存键，否则改设置/加 ?emoji= 无法生效。
@@ -988,13 +989,14 @@ export async function handleMisubRequest(context) {
                 templateSource,
                 managedConfigUrl,
                 storageAdapter,
-                userInfoHeader
+                userInfoHeader,
+                proxyListOnly: urlList
             });
 
             // [Subconverter API] 处理 list=true 逻辑：仅输出节点片段
             if (urlList) {
                 const extracted = extractProxySectionFromBuiltin(finalContent, targetFormat);
-                if (extracted) {
+                if (extracted || targetFormat === 'clash') {
                     finalContent = extracted;
                     contentType = 'text/plain; charset=utf-8';
                 }

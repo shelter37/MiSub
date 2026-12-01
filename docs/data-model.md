@@ -242,16 +242,17 @@ Profile 输出链路：
 - `id`：模板 ID，清洗后仅允许字母、数字、`_`、`-`，最长 80。
 - `name`：模板名称，最长 80。
 - `description`：描述，最长 300。
-- `type`：当前固定为 `ini`。
-- `content`：模板内容，最长 128 KiB，必须具备 ini 形态。
+- `type`：保留原有的 `ini` 值用于兼容，选格式时不依赖此字段。
+- `content`：通用 INI，可留空；非空时须有有效的 INI 段头。
+- `clashYamlContent`：可选，供 Mihomo 优先使用的单文档 YAML 原文；顶层须为映射，不能定义节点来源。
 - `enabled`：是否启用。
 - `createdAt`：创建时间。
 - `updatedAt`：更新时间，保存时刷新。
 
 限制：
 
-- 最多保存 50 个模板。
-- 内容必须匹配 `[custom]`、`[proxy group]`、`[rule]`、`[ruleset]` 或 `[proxy]` 等 ini 结构。
+- 最多保存 50 个模板；每条至少保存一种格式。两种内容合计最多 128 × 1024 字符（JS 字符串长度）。
+- INI 段头可为 `[custom]`、`[proxy group]`、`[rule]`、`[ruleset]` 或 `[proxy]`。
 
 ## 7. 前后端命名差异
 

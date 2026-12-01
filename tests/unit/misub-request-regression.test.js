@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 
 const createAdapter = vi.fn();
 const getStorageType = vi.fn();
@@ -411,6 +412,81 @@ describe('handleMisubRequest regression coverage', () => {
             if (policy === expectedPolicy) expect(body).toContain(`MATCH,${policy}`);
             else expect(body).not.toContain(policy);
         }
+    });
+
+    it('selects the YAML variant for Mihomo while preserving INI, fallback levels and node-only responses', async () => {
+        const ini = '[custom]\ncustom_proxy_group=IniPolicy`select`.*\nruleset=IniPolicy,[]FINAL';
+        const mihomoYaml = 'mixed-port: 7799\nproxy-groups: [{ name: YamlPolicy, type: select, include-all-proxies: true }]\nrules: ["MATCH,YamlPolicy"]';
+        const profiles = [
+            { id: 'dual', transformConfigMode: 'global' },
+            { id: 'ini', transformConfigMode: 'custom_template', transformConfig: 'custom:ini' },
+            { id: 'yaml', transformConfigMode: 'custom_template', transformConfig: 'custom:yaml' },
+            { id: 'bad', transformConfigMode: 'custom_template', transformConfig: 'custom:bad' },
+            { id: 'reference', transformConfigMode: 'builtin' }
+        ].map(profile => ({ ...profile, name: 'Demo', enabled: true, manualNodes: ['node'] }));
+        const adapter = createStorageAdapter({
+            settings: {
+                profileToken: 'profiles', transformConfigMode: 'custom_template', transformConfig: 'custom:dual',
+                enableFlagEmoji: false, enableTrafficNode: false, enableAccessLog: false
+            },
+            subscriptions: [{ id: 'node', enabled: true, url: 'trojan://pass@example.com:443#HK' }],
+            profiles
+        });
+        adapter.store.set('misub_rule_templates_v1', [
+            { id: 'dual', content: ini, clashYamlContent: mihomoYaml },
+            { id: 'ini', content: ini },
+            { id: 'yaml', clashYamlContent: mihomoYaml },
+            { id: 'bad', content: ini, clashYamlContent: 'proxy-providers: { test: {} }' }
+        ]);
+        createAdapter.mockReturnValue(adapter);
+        silenceExpectedRequestLogs();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const { handleMisubRequest } = await import('../../functions/modules/subscription/main-handler.js');
+        const request = async (profile, target, ua) => {
+            const response = await handleMisubRequest({
+                request: new Request(`https://misub.example/profiles/${profile}?builtin=1${target}`, {
+                    headers: { 'User-Agent': ua }
+                }),
+                env: {},
+                waitUntil: vi.fn()
+            });
+            expect(response.status).toBe(200);
+            return [await response.text(), response.headers];
+        };
+
+        const [mihomo, yamlHeaders] = await request('dual', '&target=clash', 'ClashMeta');
+        expect(mihomo).toContain('MATCH,YamlPolicy');
+        expect(mihomo).toContain('mixed-port: 7799');
+        expect(mihomo).toContain('server: example.com');
+        expect(mihomo).not.toContain('IniPolicy');
+        expect(yamlHeaders.get('X-MiSub-Template-Mode')).toBe('local-mihomo-yaml');
+        const [stash, iniHeaders] = await request('dual', '&target=clash', 'Stash');
+        expect(stash).toContain('MATCH,IniPolicy');
+        expect(stash).not.toContain('YamlPolicy');
+        expect(iniHeaders.get('X-MiSub-Template-Mode')).toBe('local-ini');
+        expect((await request('dual', '', 'mihomo/1.19'))[0]).toBe(mihomo);
+        expect((await request('dual', '&target=mihomo', 'curl/8.0'))[0]).toBe(mihomo);
+        expect((await request('dual', '&target=mihomo', 'Hiddify'))[0]).toBe(mihomo);
+        expect((await request('dual', '&target=singbox', 'ClashMeta'))[0]).toContain('IniPolicy');
+        expect((await request('ini', '&target=mihomo', 'curl/8.0'))[0]).toContain('MATCH,IniPolicy');
+        expect((await request('yaml', '&target=mihomo', 'curl/8.0'))[0]).toBe(mihomo);
+
+        const [fallback, fallbackHeaders] = await request('yaml', '&target=clash&level=std', 'Stash');
+        const reference = parseYaml((await request('reference', '&target=clash&level=std', 'Stash'))[0]);
+        const fallbackConfig = parseYaml(fallback);
+        expect(fallbackConfig.rules).toEqual(reference.rules);
+        expect(fallbackConfig['proxy-groups']).toEqual(reference['proxy-groups']);
+        expect(fallbackHeaders.get('X-MiSub-Template-Fallback')).toBe('incompatible-target');
+        const [invalid, invalidHeaders] = await request('bad', '&target=mihomo', 'curl/8.0');
+        expect(invalid).toContain('MATCH,IniPolicy');
+        expect(invalidHeaders.get('X-MiSub-Template-Fallback')).toBe('node-source');
+        expect(warn).toHaveBeenCalledWith('[RuleTemplates] Mihomo YAML rejected:', 'bad', 'node-source');
+
+        const [nodes, nodesHeaders] = await request('dual', '&target=mihomo&list=true', 'curl/8.0');
+        expect(nodes).toContain('server: example.com');
+        expect(nodes).not.toMatch(/YamlPolicy|IniPolicy|mixed-port/);
+        expect(nodesHeaders.get('X-MiSub-Template-Mode')).toBeNull();
+        expect((await request('dual', '&target=nodes', 'ClashMeta'))[0]).toContain('trojan://');
     });
 
     it('does not return stale traffic header when current external pull has zero nodes with protective cache disabled', async () => {

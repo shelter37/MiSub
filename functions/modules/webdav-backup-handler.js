@@ -9,7 +9,7 @@
 
 import { StorageFactory, SettingsCache, STORAGE_TYPES } from '../storage-adapter.js';
 import { KV_KEY_SUBS, KV_KEY_PROFILES, KV_KEY_SETTINGS } from './config.js';
-import { KV_KEY_RULE_TEMPLATES, listRuleTemplates } from './rule-template-handler.js';
+import { KV_KEY_RULE_TEMPLATES, listRuleTemplates, validateCustomRuleTemplates } from './rule-template-handler.js';
 import { createJsonResponse, createErrorResponse, JSON_BODY_LIMITS, readJsonWithLimit } from './utils.js';
 
 export const BACKUP_TYPE = 'misub-backup';
@@ -217,6 +217,7 @@ async function createPreRestoreSnapshot(env, storageAdapter, scope) {
 
 export async function restoreBackupPayload(env, rawPayload, options = {}) {
     const payload = normalizeBackupPayload(rawPayload);
+    validateCustomRuleTemplates(payload.data.ruleTemplates);
     const scope = normalizeScope(options.scope || payload.scope);
     const { storageAdapter } = await getStorage(env);
 

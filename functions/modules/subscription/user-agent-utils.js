@@ -46,6 +46,9 @@ export function determineTargetFormat(userAgent, searchParams) {
 
     if (targetFormat) {
         const normalizedTarget = targetFormat.toLowerCase();
+        if (normalizedTarget === 'mihomo' || normalizedTarget === 'clash') {
+            return 'clash';
+        }
         if (normalizedTarget === 'singbox' || normalizedTarget === 'sing-box') {
             return 'singbox';
         }
@@ -140,7 +143,7 @@ export function determineTargetFormat(userAgent, searchParams) {
  */
 export function isMetaCore(userAgent, searchParams) {
     // 支持通过 URL 参数强制开启 meta 模式 (e.g., &meta=true)
-    if (searchParams && (searchParams.get('meta') === '1' || searchParams.get('meta') === 'true')) {
+    if (isExplicitMihomoTarget(searchParams) || searchParams?.get('meta') === '1' || searchParams?.get('meta') === 'true') {
         return true;
     }
     
@@ -155,4 +158,14 @@ export function isMetaCore(userAgent, searchParams) {
     const isModernClash = ua.includes('clash') && !ua.includes('clash-for-windows') && !ua.includes('clash.for.windows');
 
     return isMetaKeyword || isModernClash;
+}
+
+export function isExplicitMihomoTarget(searchParams) {
+    return searchParams?.get('target')?.toLowerCase() === 'mihomo';
+}
+
+export function supportsLocalMihomoTemplate(targetFormat, userAgent, searchParams) {
+    if (targetFormat !== 'clash') return false;
+    if (isExplicitMihomoTarget(searchParams)) return true;
+    return /\b(?:mihomo|clash[. -]?meta|clash[. -]verge|flclash|flyclash|clash[. -]party)\b/i.test(userAgent || '');
 }

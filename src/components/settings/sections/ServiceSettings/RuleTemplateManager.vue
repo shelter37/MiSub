@@ -30,6 +30,16 @@ custom_proxy_group=🐟 漏网之鱼\`select\`[]🚀 节点选择\`[]♻️ 自�
 enable_rule_generator=true
 overwrite_original_rules=true`;
 
+const DEFAULT_MIHOMO_TEMPLATE_CONTENT = `mode: rule
+proxy-groups:
+  - name: Proxy
+    type: select
+    include-all-proxies: true
+    empty-fallback: DIRECT
+rules:
+  - MATCH,Proxy
+`;
+
 const blankTemplate = () => ({
   id: '',
   name: '',
@@ -41,11 +51,19 @@ const blankTemplate = () => ({
 
 const localTemplates = ref([]);
 const selectedId = ref('');
+const activeFormat = ref('ini');
+const saveError = ref('');
 const isSaving = ref(false);
 const isLoading = ref(false);
 
 const selectedTemplate = computed(() => localTemplates.value.find(item => item.id === selectedId.value) || null);
 const hasTemplates = computed(() => localTemplates.value.length > 0);
+
+function selectTemplate(template) {
+  selectedId.value = template?.id ?? '';
+  activeFormat.value = template?.clashYamlContent ? 'yaml' : 'ini';
+  saveError.value = '';
+}
 
 function cloneTemplates(items) {
   return JSON.parse(JSON.stringify(Array.isArray(items) ? items : []));
@@ -54,10 +72,10 @@ function cloneTemplates(items) {
 function syncFromStore() {
   localTemplates.value = cloneTemplates(dataStore.ruleTemplates);
   if (!selectedId.value && localTemplates.value[0]) {
-    selectedId.value = localTemplates.value[0].id;
+    selectTemplate(localTemplates.value[0]);
   }
   if (selectedId.value && !localTemplates.value.some(item => item.id === selectedId.value)) {
-    selectedId.value = localTemplates.value[0]?.id || '';
+    selectTemplate(localTemplates.value[0]);
   }
 }
 
@@ -71,7 +89,7 @@ function createTemplate() {
     name: t('settings.ruleTemplateDefaultName')
   };
   localTemplates.value.unshift(template);
-  selectedId.value = template.id;
+  selectTemplate(template);
 }
 
 function duplicateTemplate(template) {
@@ -80,13 +98,13 @@ function duplicateTemplate(template) {
   copy.id = `${template.id || 'custom'}-copy-${Date.now().toString(36)}`;
   copy.name = `${template.name || t('settings.ruleTemplateDefaultName')} ${t('settings.ruleTemplateCopySuffix')}`;
   localTemplates.value.unshift(copy);
-  selectedId.value = copy.id;
+  selectTemplate(copy);
 }
 
 function removeTemplate(template) {
   if (!template) return;
   localTemplates.value = localTemplates.value.filter(item => item.id !== template.id);
-  selectedId.value = localTemplates.value[0]?.id || '';
+  selectTemplate(localTemplates.value[0]);
 }
 
 async function refreshTemplates() {
@@ -101,12 +119,20 @@ async function refreshTemplates() {
 
 async function saveTemplates() {
   isSaving.value = true;
+  saveError.value = '';
   try {
     const saved = await dataStore.saveRuleTemplates(localTemplates.value);
     localTemplates.value = cloneTemplates(saved);
     if (!localTemplates.value.some(item => item.id === selectedId.value)) {
-      selectedId.value = localTemplates.value[0]?.id || '';
+      selectTemplate(localTemplates.value[0]);
     }
+  } catch (error) {
+    const details = error.data?.details;
+    if (details && localTemplates.value[details.index]) {
+      selectTemplate(localTemplates.value[details.index]);
+      activeFormat.value = details.field === 'content' ? 'ini' : 'yaml';
+    }
+    saveError.value = error.message;
   } finally {
     isSaving.value = false;
   }
@@ -160,12 +186,16 @@ async function saveTemplates() {
           v-for="template in localTemplates"
           :key="template.id"
           type="button"
-          @click="selectedId = template.id"
+          @click="selectTemplate(template)"
           :class="selectedId === template.id ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-white/5'"
           class="w-full rounded-lg border px-3 py-2 text-left transition"
         >
           <div class="truncate text-xs font-bold">{{ template.name || t('settings.ruleTemplateUnnamed') }}</div>
           <div class="mt-1 truncate text-[10px] opacity-70">custom:{{ template.id }}</div>
+          <div class="mt-1 flex gap-2 text-[10px] font-semibold">
+            <span v-if="template.clashYamlContent?.trim()">YAML</span>
+            <span v-if="template.content?.trim()">INI</span>
+          </div>
         </button>
       </div>
 
@@ -177,7 +207,7 @@ async function saveTemplates() {
           </label>
           <label class="block">
             <span class="mb-1 block text-[11px] font-bold uppercase tracking-wide text-gray-500">{{ t('settings.ruleTemplateId') }}</span>
-            <input v-model="selectedTemplate.id" class="block w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-mono dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100" />
+            <input :value="selectedTemplate.id" @input="selectedTemplate.id = selectedId = $event.target.value" class="block w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-mono dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100" />
           </label>
         </div>
 
@@ -186,7 +216,32 @@ async function saveTemplates() {
           <input v-model="selectedTemplate.description" :placeholder="t('settings.ruleTemplateDescriptionPlaceholder')" class="block w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100" />
         </label>
 
-        <label class="block">
+        <div class="flex flex-wrap gap-2" :aria-label="t('settings.ruleTemplateContent')" role="group">
+          <button
+            v-for="format in ['yaml', 'ini']"
+            :key="format"
+            type="button"
+            :aria-pressed="activeFormat === format"
+            @click="activeFormat = format"
+            class="rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-600 aria-pressed:border-indigo-500 aria-pressed:text-indigo-600 dark:border-gray-700 dark:text-gray-300 dark:aria-pressed:text-indigo-300"
+          >{{ t(format === 'yaml' ? 'settings.ruleTemplateYamlContent' : 'settings.ruleTemplateContent') }}</button>
+        </div>
+
+        <div v-if="activeFormat === 'yaml'" class="space-y-2">
+          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('settings.ruleTemplateYamlHint') }}</p>
+          <p v-if="selectedTemplate.clashYamlContent?.trim() && !selectedTemplate.content?.trim()" class="text-xs text-gray-500 dark:text-gray-400">{{ t('settings.ruleTemplateYamlOnly') }}</p>
+          <button v-if="!selectedTemplate.clashYamlContent?.trim()" type="button" class="text-xs font-semibold text-indigo-600 dark:text-indigo-300" @click="selectedTemplate.clashYamlContent = DEFAULT_MIHOMO_TEMPLATE_CONTENT">
+            {{ t('settings.ruleTemplateYamlExample') }}
+          </button>
+          <textarea
+            v-model="selectedTemplate.clashYamlContent"
+            :aria-label="t('settings.ruleTemplateYamlContent')"
+            rows="12"
+            spellcheck="false"
+            class="block w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-xs leading-relaxed dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100"
+          ></textarea>
+        </div>
+        <label v-else class="block">
           <span class="mb-1 block text-[11px] font-bold uppercase tracking-wide text-gray-500">{{ t('settings.ruleTemplateContent') }}</span>
           <textarea
             v-model="selectedTemplate.content"
@@ -195,6 +250,7 @@ async function saveTemplates() {
             class="block w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-xs leading-relaxed dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100"
           ></textarea>
         </label>
+        <p v-if="saveError" role="alert" class="text-xs text-red-600 dark:text-red-400">{{ saveError }}</p>
 
         <div class="flex flex-wrap items-center justify-between gap-3">
           <label class="flex items-center gap-2 text-xs font-medium text-gray-600 dark:text-gray-300">

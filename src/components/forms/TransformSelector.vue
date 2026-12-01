@@ -63,6 +63,7 @@ const customTemplateAssets = computed(() => {
       url: `custom:${item.id}`,
       group: '自定义规则模板',
       sourceType: 'custom-template',
+      formats: [item.clashYamlContent && 'YAML', item.content && 'INI'].filter(Boolean),
       description: item.description || '本地保存的自定义规则模板'
     }));
 });
@@ -231,7 +232,7 @@ const helperText = computed(() => {
             :key="item.id"
             :value="item.url"
           >
-            {{ item.name }}
+            {{ item.name }}{{ item.formats?.length ? ` (${item.formats.join(' / ')})` : '' }}
           </option>
         </optgroup>
 

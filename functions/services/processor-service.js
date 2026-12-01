@@ -12,6 +12,8 @@ import { resolveRuleTemplateSource } from '../modules/rule-template-handler.js';
 import { base64EncodeUtf8 } from '../modules/utils.js';
 import yaml from 'js-yaml';
 import { urlsToClashProxies } from '../utils/url-to-clash.js';
+import { MihomoTemplateError, parseLocalMihomoTemplate, renderLocalMihomoTemplate } from '../modules/subscription/local-mihomo-template.js';
+import { supportsLocalMihomoTemplate } from '../modules/subscription/user-agent-utils.js';
 
 function getTemplateExtension(templateUrl) {
     const raw = typeof templateUrl === 'string' ? templateUrl.trim() : '';
@@ -28,7 +30,6 @@ function getTemplateExtension(templateUrl) {
 
 export function isIniTemplateSource(templateSource, builtinTemplateEntry = null) {
     if (builtinTemplateEntry?.format === 'ini') return true;
-    if (templateSource?.kind === 'custom') return true;
     return getTemplateExtension(templateSource?.value) === 'ini';
 }
 
@@ -74,16 +75,9 @@ export function renderClashYamlProfileTemplate(templateText, nodeList, options =
         return '';
     }
 
-    const nodeUrls = String(nodeList || '')
-        .split(/\r?\n+/)
-        .map(line => line.trim())
-        .filter(line => line && !line.startsWith('#'));
-    const proxies = urlsToClashProxies(nodeUrls, options).map(stripInternalProxyFields);
-    deduplicateProxyNames(proxies);
-
     return yaml.dump({
         ...config,
-        proxies
+        proxies: buildTemplateProxies(nodeList, options)
     }, {
         indent: 2,
         lineWidth: -1,
@@ -91,6 +85,16 @@ export function renderClashYamlProfileTemplate(templateText, nodeList, options =
         quotingType: '"',
         forceQuotes: false
     });
+}
+
+function buildTemplateProxies(nodeList, options) {
+    const nodeUrls = String(nodeList || '')
+        .split(/\r?\n+/)
+        .map(line => line.trim())
+        .filter(line => line && !line.startsWith('#'));
+    const proxies = urlsToClashProxies(nodeUrls, options).map(stripInternalProxyFields);
+    deduplicateProxyNames(proxies);
+    return proxies;
 }
 
 export class ProcessorService {
@@ -139,7 +143,8 @@ export class ProcessorService {
             templateSource = { kind: 'none', value: '' },
             managedConfigUrl,
             storageAdapter,
-            userInfoHeader
+            userInfoHeader,
+            proxyListOnly = false
         } = options || {};
 
         // Check for Base64 (simplest case)
@@ -151,9 +156,41 @@ export class ProcessorService {
             };
         }
 
-        // Handle built-in generation with optional templates
+        const headers = userInfoHeader ? { 'Subscription-Userinfo': userInfoHeader } : {};
+        const shouldApplyTemplate = !proxyListOnly && !builtinOptions.hiddifyCompatible;
+        const customEntry = shouldApplyTemplate && templateSource.kind === 'custom'
+            ? await resolveRuleTemplateSource(storageAdapter, templateSource)
+            : null;
+
+        if (customEntry?.clashYamlContent &&
+            supportsLocalMihomoTemplate(targetFormat, builtinOptions.userAgent, builtinOptions.searchParams)) {
+            let document;
+            try {
+                document = parseLocalMihomoTemplate(customEntry.clashYamlContent);
+            } catch (error) {
+                if (!(error instanceof MihomoTemplateError)) throw error;
+                headers['X-MiSub-Template-Fallback'] = error.code;
+                console.warn('[RuleTemplates] Mihomo YAML rejected:', customEntry.id, error.code);
+            }
+            if (document) {
+                headers['X-MiSub-Template-Mode'] = 'local-mihomo-yaml';
+                return {
+                    content: renderLocalMihomoTemplate(document, buildTemplateProxies(combinedNodeList, builtinOptions)),
+                    contentType: 'application/x-yaml; charset=utf-8',
+                    headers
+                };
+            }
+        } else if (customEntry?.clashYamlContent && !customEntry.content) {
+            headers['X-MiSub-Template-Fallback'] = 'incompatible-target';
+        }
+
+        if (customEntry?.content) headers['X-MiSub-Template-Mode'] = 'local-ini';
+        else if (headers['X-MiSub-Template-Fallback']) headers['X-MiSub-Template-Mode'] = 'builtin';
+
+        const ruleLevel = customEntry?.content ? 'none' : builtinOptions.ruleLevel;
         const builtinProxyContent = transformBuiltinSubscription(combinedNodeList, targetFormat, {
             ...builtinOptions,
+            ruleLevel,
             managedConfigUrl
         });
 
@@ -162,29 +199,25 @@ export class ProcessorService {
             return {
                 content: base64EncodeUtf8(combinedNodeList),
                 contentType: 'text/plain; charset=utf-8',
-                headers: userInfoHeader ? { 'Subscription-Userinfo': userInfoHeader } : {}
+                headers
             };
         }
 
         let finalContent = builtinProxyContent;
         let contentType = 'text/plain; charset=utf-8';
-        const headers = userInfoHeader ? { 'Subscription-Userinfo': userInfoHeader } : {};
-
-        const shouldApplyTemplate = !builtinOptions.hiddifyCompatible;
         const builtinTemplateEntry = shouldApplyTemplate && templateSource.kind === 'builtin' ? getBuiltinTemplate(templateSource.value) : null;
-        const customTemplateEntry = shouldApplyTemplate && templateSource.kind === 'custom' ? await resolveRuleTemplateSource(storageAdapter, templateSource) : null;
         const remoteTemplateUrl = shouldApplyTemplate && templateSource.kind === 'remote' ? templateSource.value : '';
 
-        if (builtinTemplateEntry || customTemplateEntry || remoteTemplateUrl) {
-            const templateText = builtinTemplateEntry?.content || customTemplateEntry?.content || await fetchTransformTemplate(storageAdapter, remoteTemplateUrl);
-            const isIniTemplate = isIniTemplateSource(templateSource, builtinTemplateEntry || customTemplateEntry);
+        if (builtinTemplateEntry || customEntry?.content || remoteTemplateUrl) {
+            const templateText = builtinTemplateEntry?.content || customEntry?.content || await fetchTransformTemplate(storageAdapter, remoteTemplateUrl);
+            const isIniTemplate = Boolean(customEntry?.content) || isIniTemplateSource(templateSource, builtinTemplateEntry);
 
             if (templateText && isIniTemplate) {
                 const renderParams = {
                     nodeList: combinedNodeList,
                     fileName: subName,
                     targetFormat,
-                    ruleLevel: builtinOptions.ruleLevel,
+                    ruleLevel,
                     interval: config.UpdateInterval || 86400,
                     managedConfigUrl,
                     skipCertVerify: builtinOptions.skipCertVerify,
