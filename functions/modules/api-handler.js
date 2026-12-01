@@ -520,9 +520,13 @@ export async function handleSettingsSave(request, env) {
         }
         SettingsCache.clear();
 
-        // 清除节点缓存（设置变更可能影响节点处理逻辑）
+        // 设置变更后清理聚合缓存，保留启用了保护性缓存的单源节点。
         try {
-            await clearAllNodeCaches(storageAdapter);
+            const subscriptions = await storageAdapter.getAllSubscriptions();
+            const preserveKeys = subscriptions
+                .filter(sub => sub?.enableNodeCache === true)
+                .map(sub => buildSubscriptionNodeCacheKey(sub));
+            await clearAllNodeCaches(storageAdapter, { preserveKeys });
         } catch (cacheError) {
             console.warn('[API] Failed to clear node caches:', cacheError.message);
         }

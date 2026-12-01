@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StorageFactory } from '../../functions/storage-adapter.js';
+import { handleSettingsSave } from '../../functions/modules/api-handler.js';
+import { KV_KEY_SETTINGS, KV_KEY_SUBS } from '../../functions/modules/config.js';
+import { generateCacheKey } from '../../functions/services/node-cache-service.js';
 import { buildSubscriptionNodeCacheKey, generateCombinedNodeList } from '../../functions/services/subscription-service.js';
 import { fetchSubscriptionNodes } from '../../functions/modules/subscription/node-fetcher.js';
 import { handleProfileMode } from '../../functions/modules/subscription/profile-handler.js';
@@ -46,6 +49,38 @@ function preview(storage, sub = SUB) {
 afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+});
+
+it('keeps only opted-in single-source node caches when saving settings', async () => {
+    const protectedKey = buildSubscriptionNodeCacheKey(SUB);
+    const optedOut = { ...SUB, id: 'opted-out', enableNodeCache: false };
+    const optedOutKey = buildSubscriptionNodeCacheKey(optedOut);
+    const aggregateKey = generateCacheKey('profile', 'profile');
+    const cached = JSON.stringify({ nodes: NODES, nodeCount: NODES.length });
+    const values = new Map([
+        [KV_KEY_SETTINGS, '{}'],
+        [KV_KEY_SUBS, JSON.stringify([SUB, optedOut])],
+        [protectedKey, cached],
+        [optedOutKey, cached],
+        [aggregateKey, cached]
+    ]);
+    const kv = {
+        async get(key) { return values.get(key) ?? null; },
+        async put(key, value) { values.set(key, value); },
+        async delete(key) { values.delete(key); },
+        async list({ prefix }) {
+            return { keys: [...values.keys()].filter(key => key.startsWith(prefix)).map(name => ({ name })) };
+        }
+    };
+    const response = await handleSettingsSave(new Request('https://misub.example/api/settings', {
+        method: 'POST',
+        body: JSON.stringify({ FileName: 'New name' })
+    }), { MISUB_KV: kv });
+
+    expect(response.status).toBe(200);
+    expect(values.get(protectedKey)).toBe(cached);
+    expect(values.has(optedOutKey)).toBe(false);
+    expect(values.has(aggregateKey)).toBe(false);
 });
 
 describe('subscription output protective cache', () => {
