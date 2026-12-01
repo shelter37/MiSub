@@ -160,6 +160,8 @@ export async function handleExternalProfilesRequest(request, env, { id = null, r
       customId: String(payload.customId || '').trim(),
       subscriptions: subscriptionIds,
       manualNodes: manualNodeIds,
+      transformConfigMode: 'global',
+      transformConfig: '',
       target: String(payload.target || 'clash').trim() || 'clash',
       sortIndex: Number.isFinite(Number(payload.sortIndex)) ? Number(payload.sortIndex) : allProfiles.reduce((max, item) => Math.max(max, Number(item?.sortIndex) || 0), 0) + 1,
       createdAt: timestamp,

@@ -91,6 +91,23 @@ describe('external api route boundaries', () => {
     expect(body.meta.total).toBe(0);
   });
 
+  it('stores global template inheritance when the external API creates a profile', async () => {
+    const env = createEnv({
+      externalApi: { enabled: true, tokens: [{ name: 'default', token: 'misub_ok' }] }
+    });
+    const response = await handleApiRequest(createRequest('/profiles', {
+      method: 'POST', token: 'misub_ok', body: { name: 'New Profile' }
+    }), env);
+
+    expect(response.status).toBe(201);
+    const { data } = await response.json();
+    const profiles = JSON.parse(await env.MISUB_KV.get('misub_profiles_v1'));
+    expect(profiles.find(profile => profile.id === data.id)).toMatchObject({
+      transformConfigMode: 'global',
+      transformConfig: ''
+    });
+  });
+
   it('returns 404 for unknown external routes', async () => {
     const env = createEnv({
       externalApi: { enabled: true, tokens: [{ name: 'default', token: 'misub_ok' }] }

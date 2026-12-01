@@ -375,6 +375,43 @@ describe('handleMisubRequest regression coverage', () => {
         expect(response.headers.get('Profile-Update-Interval')).toBe(hasTraffic ? '12' : null);
     });
 
+    it.each([
+        ['a missing mode and template', {}, 'GlobalPolicy'],
+        ['a legacy template without a mode', { transformConfig: 'custom:local' }, 'LocalPolicy'],
+        ['explicit builtin mode', { transformConfigMode: 'builtin' }, null]
+    ])('renders the expected Profile template with %s', async (_, templateSettings, expectedPolicy) => {
+        const adapter = createStorageAdapter({
+            settings: {
+                profileToken: 'profiles', transformConfigMode: 'custom_template', transformConfig: 'custom:global',
+                enableFlagEmoji: false, enableTrafficNode: false, enableAccessLog: false
+            },
+            subscriptions: [{ id: 'node', enabled: true, url: 'trojan://pass@example.com:443#HK' }],
+            profiles: [{ id: 'demo', name: 'Demo', enabled: true, manualNodes: ['node'], ...templateSettings }]
+        });
+        adapter.store.set('misub_rule_templates_v1', [
+            { id: 'global', content: '[custom]\ncustom_proxy_group=GlobalPolicy`select`.*\nruleset=GlobalPolicy,[]FINAL' },
+            { id: 'local', content: '[custom]\ncustom_proxy_group=LocalPolicy`select`.*\nruleset=LocalPolicy,[]FINAL' }
+        ]);
+        createAdapter.mockReturnValue(adapter);
+        silenceExpectedRequestLogs();
+
+        const { handleMisubRequest } = await import('../../functions/modules/subscription/main-handler.js');
+        const response = await handleMisubRequest({
+            request: new Request('https://misub.example/profiles/demo?target=clash&refresh=1&builtin=true', {
+                headers: { 'User-Agent': 'ClashMeta' }
+            }),
+            env: {},
+            waitUntil: vi.fn()
+        });
+        const body = await response.text();
+
+        expect(response.status).toBe(200);
+        for (const policy of ['GlobalPolicy', 'LocalPolicy']) {
+            if (policy === expectedPolicy) expect(body).toContain(`MATCH,${policy}`);
+            else expect(body).not.toContain(policy);
+        }
+    });
+
     it('does not return stale traffic header when current external pull has zero nodes with protective cache disabled', async () => {
         const subscriptions = [{
             id: 'sub-a',
