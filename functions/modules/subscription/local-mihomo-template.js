@@ -1,4 +1,4 @@
-import { isMap, LineCounter, parseDocument, visit } from 'yaml';
+import { isAlias, isMap, isScalar, LineCounter, parseDocument, stringify, visit } from 'yaml';
 
 export class MihomoTemplateError extends Error {
     constructor(code, message, field = 'clashYamlContent', position = {}) {
@@ -55,6 +55,16 @@ export function parseLocalMihomoTemplate(content) {
         throw invalidField('invalid-shape', 'YAML 顶层键必须是字符串，且文档不能包含循环别名', 'clashYamlContent');
     }
 
+    const rootValues = new Map();
+    for (const { key, value } of document.contents.items) {
+        const resolved = isAlias(key) ? key.resolve(document) : key;
+        if (!isScalar(resolved) || typeof resolved.value !== 'string') continue;
+        if (rootValues.has(resolved.value)) {
+            throw invalidField('invalid-yaml', 'YAML 顶层键不能重复（包括别名解析后）', 'clashYamlContent', key);
+        }
+        rootValues.set(resolved.value, value);
+    }
+
     const nodeSources = [
         ['proxies', value => Array.isArray(value) && value.length === 0],
         ['proxy-providers', value => value instanceof Map && value.size === 0]
@@ -65,11 +75,11 @@ export function parseLocalMihomoTemplate(content) {
         }
     }
 
-    const placeholders = new Set(nodeSources.map(([field]) => document.get(field, true)).filter(Boolean));
-    if (placeholders.size > 0) {
+    const proxyPlaceholder = rootValues.get('proxies');
+    if (proxyPlaceholder?.anchor) {
         visit(document, {
             Alias(_key, alias) {
-                if (placeholders.has(alias.resolve(document))) {
+                if (alias.resolve(document) === proxyPlaceholder) {
                     throw invalidField('node-source', '其他字段不能引用节点来源的占位值', 'clashYamlContent', alias);
                 }
             }
@@ -90,14 +100,29 @@ export function parseLocalMihomoTemplate(content) {
     if (config.has('rules') && (!Array.isArray(rules) || rules.some(rule => typeof rule !== 'string'))) {
         throw invalidField('invalid-shape', 'rules 必须是规则字符串数组', 'rules');
     }
-    return document;
+    const groupNames = (groups ?? []).map(group => group.get('name')).filter(name => typeof name === 'string');
+    return { content, document, proxyPlaceholder, groupNames };
 }
 
-export function renderLocalMihomoTemplate(document, proxies) {
-    if (document.delete('proxy-providers') && document.toJS({ mapAsMap: true, maxAliasCount: 100 }).has('proxy-providers')) {
-        // 移除空占位不能让被它覆盖的合并键重新定义节点来源。
-        document.set('proxy-providers', document.createNode({}));
+export function renderLocalMihomoTemplate({ content, document, proxyPlaceholder }, proxies) {
+    // 只改节点所在的源码范围。Mihomo 对八进制数和字符串保留原始写法有不同的规则。
+    if (proxyPlaceholder) {
+        const [start, end] = proxyPlaceholder.range;
+        const entries = stringify(proxies, { collectionStyle: 'flow', lineWidth: 0 }).trimEnd();
+        return content.slice(0, start) + entries + content.slice(end);
     }
-    document.set('proxies', document.createNode(proxies));
-    return document.toString({ lineWidth: 0 });
+
+    const root = document.contents;
+    const [start] = root.range;
+    if (root.flow) {
+        const entries = stringify(proxies, { collectionStyle: 'flow', lineWidth: 0 }).trimEnd();
+        const separator = root.items.length ? ', ' : ' ';
+        return content.slice(0, start + 1) + `proxies: ${entries}${separator}` + content.slice(start + 1);
+    }
+
+    const lineStart = content.lastIndexOf('\n', start - 1) + 1;
+    const indent = content.slice(lineStart, start).match(/ *$/)[0];
+    const newline = content.includes('\r\n') ? '\r\n' : '\n';
+    const block = stringify({ proxies }, { lineWidth: 0 }).trimEnd().replaceAll('\n', newline + indent);
+    return content.slice(0, start) + block + newline + indent + content.slice(start);
 }

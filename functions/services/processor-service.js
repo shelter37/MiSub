@@ -87,14 +87,32 @@ export function renderClashYamlProfileTemplate(templateText, nodeList, options =
     });
 }
 
-function buildTemplateProxies(nodeList, options) {
+function buildTemplateProxies(nodeList, options, deduplicate = deduplicateProxyNames) {
     const nodeUrls = String(nodeList || '')
         .split(/\r?\n+/)
         .map(line => line.trim())
         .filter(line => line && !line.startsWith('#'));
     const proxies = urlsToClashProxies(nodeUrls, options).map(stripInternalProxyFields);
-    deduplicateProxyNames(proxies);
+    deduplicate(proxies);
     return proxies;
+}
+
+function deduplicateLocalMihomoProxyNames(proxies, groupNames) {
+    const used = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'COMPATIBLE', 'PASS', 'PASS-RULE', 'GLOBAL', ...groupNames]);
+    const reserved = new Set(proxies.map(proxy => proxy.name));
+    const nextSuffix = new Map();
+    for (const proxy of proxies) {
+        const name = proxy.name;
+        if (!used.has(name)) {
+            used.add(name);
+            continue;
+        }
+        let suffix = nextSuffix.get(name) ?? 2;
+        while (reserved.has(`${name} ${suffix}`) || used.has(`${name} ${suffix}`)) suffix++;
+        proxy.name = `${name} ${suffix}`;
+        used.add(proxy.name);
+        nextSuffix.set(name, suffix + 1);
+    }
 }
 
 export class ProcessorService {
@@ -164,18 +182,21 @@ export class ProcessorService {
 
         if (customEntry?.clashYamlContent &&
             supportsLocalMihomoTemplate(targetFormat, builtinOptions.userAgent, builtinOptions.searchParams)) {
-            let document;
+            let template;
             try {
-                document = parseLocalMihomoTemplate(customEntry.clashYamlContent);
+                template = parseLocalMihomoTemplate(customEntry.clashYamlContent);
             } catch (error) {
                 if (!(error instanceof MihomoTemplateError)) throw error;
                 headers['X-MiSub-Template-Fallback'] = error.code;
                 console.warn('[RuleTemplates] Mihomo YAML rejected:', customEntry.id, error.code);
             }
-            if (document) {
+            if (template) {
+                const proxies = buildTemplateProxies(combinedNodeList, builtinOptions, nodes => {
+                    deduplicateLocalMihomoProxyNames(nodes, template.groupNames);
+                });
                 headers['X-MiSub-Template-Mode'] = 'local-mihomo-yaml';
                 return {
-                    content: renderLocalMihomoTemplate(document, buildTemplateProxies(combinedNodeList, builtinOptions)),
+                    content: renderLocalMihomoTemplate(template, proxies),
                     contentType: 'application/x-yaml; charset=utf-8',
                     headers
                 };
