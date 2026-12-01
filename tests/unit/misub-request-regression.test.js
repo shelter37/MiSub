@@ -332,6 +332,49 @@ describe('handleMisubRequest regression coverage', () => {
         }
     });
 
+    it.each([
+        ['Shadowrocket', '', 'Shadowrocket/2000', true],
+        ['fallback format', '&target=unknown', 'ClashMeta', true],
+        ['explicit Base64 without traffic data', '&target=base64', 'ClashMeta', false]
+    ])('returns Base64 download headers for %s', async (_, query, userAgent, hasTraffic) => {
+        const node = 'trojan://pass@example.com:443#HK';
+        const traffic = 'upload=10; download=20; total=1000; expire=2000000000';
+        createAdapter.mockReturnValue(createStorageAdapter({
+            settings: {
+                profileToken: 'profiles', UpdateInterval: 12,
+                enableFlagEmoji: false, enableTrafficNode: false, enableAccessLog: false,
+                defaultPrefixSettings: { enableSubscriptions: false, enableManualNodes: false }
+            },
+            subscriptions: [{
+                id: 'source', enabled: true, url: 'https://airport.example/sub', userInfo: null
+            }],
+            profiles: [{
+                id: 'demo', name: '亲友节点', enabled: true, subscriptions: ['source']
+            }]
+        }));
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(node, {
+            headers: hasTraffic ? { 'Subscription-Userinfo': traffic } : {}
+        })));
+        silenceExpectedRequestLogs();
+
+        const { handleMisubRequest } = await import('../../functions/modules/subscription/main-handler.js');
+        const response = await handleMisubRequest({
+            request: new Request(`https://misub.example/profiles/demo?refresh=1${query}`, {
+                headers: { 'User-Agent': userAgent }
+            }),
+            env: {},
+            waitUntil: vi.fn()
+        });
+
+        expect(response.status).toBe(200);
+        expect(Buffer.from(await response.text(), 'base64').toString('utf8').trim()).toBe(node);
+        expect(response.headers.get('Content-Disposition')).toBe(
+            "attachment; filename=\"____\"; filename*=utf-8''%E4%BA%B2%E5%8F%8B%E8%8A%82%E7%82%B9"
+        );
+        expect(response.headers.get('Subscription-Userinfo')).toBe(hasTraffic ? traffic : null);
+        expect(response.headers.get('Profile-Update-Interval')).toBe(hasTraffic ? '12' : null);
+    });
+
     it('does not return stale traffic header when current external pull has zero nodes with protective cache disabled', async () => {
         const subscriptions = [{
             id: 'sub-a',

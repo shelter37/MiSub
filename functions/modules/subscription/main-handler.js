@@ -158,6 +158,29 @@ function buildUserInfoHeaderFromSubscriptions(context, subscriptions) {
         : null;
 }
 
+function buildContentDispositionHeader(subName) {
+    const safeName = String(subName || 'MiSub').toWellFormed();
+    // RFC 6266：同时提供 ASCII 文件名和 UTF-8 文件名。
+    const asciiName = safeName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '\\$&');
+    const encodedName = encodeURIComponent(safeName).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+    return `attachment; filename="${asciiName}"; filename*=utf-8''${encodedName}`;
+}
+
+function buildBase64ResponseHeaders(context, subscriptions, subName, cacheHeaders) {
+    const headers = new Headers({
+        'Content-Disposition': buildContentDispositionHeader(subName),
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache',
+        ...cacheHeaders
+    });
+    const userInfoHeader = buildUserInfoHeaderFromSubscriptions(context, subscriptions);
+    if (userInfoHeader) {
+        headers.set('Subscription-Userinfo', userInfoHeader);
+        headers.set('Profile-Update-Interval', String(context.config.UpdateInterval || 24));
+    }
+    return headers;
+}
+
 export function resolveTemplateUrl(mode, value, fallbackUrl = '') {
     const normalizedMode = typeof mode === 'string' ? mode.trim().toLowerCase() : '';
     const normalizedValue = typeof value === 'string' ? value.trim() : '';
@@ -881,10 +904,7 @@ export async function handleMisubRequest(context) {
         } else {
             contentToEncode = combinedNodeList;
         }
-        const headers = { "Content-Type": "text/plain; charset=utf-8", 'Cache-Control': 'no-store, no-cache' };
-        Object.entries(cacheHeaders).forEach(([key, value]) => {
-            headers[key] = value;
-        });
+        const headers = buildBase64ResponseHeaders(context, targetMisubs, subName, cacheHeaders);
 
         // [Deferred Logging] Log Success for Base64 (Direct Return)
         if (!url.searchParams.has('callback_token') && !shouldSkipLogging) {
@@ -978,15 +998,8 @@ export async function handleMisubRequest(context) {
                 }
             }
 
-            const isJson = targetFormat === 'singbox' || targetFormat === 'sing-box';
-            
-            // [RFC 6266 / RFC 5987] Standardized Content-Disposition
-            // filename: ASCII-only fallback, filename*: UTF-8 encoded
-            const asciiSubName = subName.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '\\"');
-            const encodedSubName = encodeURIComponent(subName).replace(/'/g, "%27").replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/\*/g, "%2A");
-            
             const responseHeaders = new Headers({
-                "Content-Disposition": `attachment; filename="${asciiSubName}"; filename*=utf-8''${encodedSubName}`,
+                'Content-Disposition': buildContentDispositionHeader(subName),
                 'Content-Type': contentType || 'text/plain; charset=utf-8',
                 'Cache-Control': 'no-store, no-cache',
                 'X-MiSub-Mode': `builtin-${targetFormat}`
@@ -1036,15 +1049,7 @@ export async function handleMisubRequest(context) {
         }
     }
 
-    const base64Headers = { "Content-Type": "text/plain; charset=utf-8", 'Cache-Control': 'no-store, no-cache' };
-    const userInfoHeader = buildUserInfoHeaderFromSubscriptions(context, targetMisubs);
-    if (userInfoHeader) {
-        base64Headers['Subscription-Userinfo'] = userInfoHeader;
-        base64Headers['Profile-Update-Interval'] = String(config.UpdateInterval || 24);
-    }
-    Object.entries(cacheHeaders).forEach(([key, value]) => {
-        base64Headers[key] = value;
-    });
+    const base64Headers = buildBase64ResponseHeaders(context, targetMisubs, subName, cacheHeaders);
 
     return new Response(base64EncodeUtf8(combinedNodeList), { headers: base64Headers });
 }
