@@ -7,7 +7,8 @@ import { ProcessorService } from '../../functions/services/processor-service.js'
 
 const legacy = { id: 'legacy', type: 'ini', content: '[rule]\nMATCH,DIRECT' };
 const dual = { ...legacy, id: 'dual', clashYamlContent: 'rules: ["MATCH,REJECT"]\n' };
-const yamlOnly = { id: 'yaml', content: '', clashYamlContent: 'dns: { enable: true }\n' };
+const dnsOutbound = 'proxies:\n  - name: dns-out\n    type: dns\n';
+const yamlOnly = { id: 'yaml', content: '', clashYamlContent: `${dnsOutbound}dns: { enable: true }\n` };
 
 function createKvEnv(initial = []) {
     const values = new Map([[KV_KEY_RULE_TEMPLATES, JSON.stringify(initial)]]);
@@ -75,7 +76,15 @@ rules:
     });
 
     it.each([
-        ['inline node', 'proxies: [{ name: A }]', 'proxies', 'node-source'],
+        ['proxy mapping instead of a list', 'proxies: {}', 'proxies', 'invalid-shape'],
+        ['non-mapping entry', 'proxies: [dns-out]', 'proxies[0]', 'invalid-shape'],
+        ['missing type', 'proxies: [{ name: A }]', 'proxies[0].type', 'invalid-shape'],
+        ['blank name', 'proxies: [{ name: " ", type: dns }]', 'proxies[0].name', 'invalid-shape'],
+        ['duplicate template proxy name', 'proxies: [{ name: A, type: dns }, { name: A, type: direct }]', 'proxies[1].name', 'invalid-shape'],
+        ['template proxy named after a group', 'proxies: [{ name: A, type: dns }]\nproxy-groups: [{ name: A, type: select }]', 'proxies[0].name', 'invalid-shape'],
+        ['template proxy with reserved name', 'proxies: [{ name: DIRECT, type: dns }]', 'proxies[0].name', 'invalid-shape'],
+        ['proxy list inherited by merge', 'defaults: &d { proxies: [{ name: A, type: dns }] }\n<<: *d', 'proxies', 'invalid-shape'],
+        ['proxy list defined by alias', 'x: &p [{ name: A, type: dns }]\nproxies: *p', 'proxies', 'invalid-shape'],
         ['direct provider', 'proxy-providers: { test: { type: inline, payload: [] } }', 'proxy-providers', 'node-source'],
         ['provider injected by merge', 'x: &x { proxy-providers: { test: {} } }\n<<: *x', 'proxy-providers', 'node-source'],
         ['use inherited by a group', 'x: &x { use: [external] }\nproxy-groups: [{ <<: *x }]', 'proxy-groups[0].use', 'node-source'],
@@ -109,11 +118,28 @@ rules:
         expect(parse(rendered, { merge: true }).proxies).toEqual(proxies);
     });
 
-    it('preserves distinct node names and avoids clashes with policy groups and reserved names', async () => {
-        const template = { ...dual, clashYamlContent: 'proxy-groups: [{ name: Proxy, type: select, include-all-proxies: true }]\n' };
+    it.each([
+        ['indented CRLF block with comment', '  proxies:\r\n    # kept\r\n    - name: dns-out\r\n      type: dns\r\n      routing-mark: 010\r\n', '- name: dns-out\r\n      type: dns\r\n      routing-mark: 010'],
+        ['indentless block with entry alias', 'x: &dns { name: dns-out, type: dns, routing-mark: 010 }\nproxies:\n- *dns\n', '- *dns\n'],
+        ['flow root and list with trailing comma', '{ proxies: [ {name: dns-out, type: dns, routing-mark: 010}, ], rules: [] }\n', '{name: dns-out, type: dns, routing-mark: 010}, ]']
+    ])('adds subscription proxies before template proxies for %s', (_, input, preserved) => {
+        const subscription = { name: 'Node', type: 'direct' };
+        const template = parseLocalMihomoTemplate(input);
+        const rendered = renderLocalMihomoTemplate(template, [subscription]);
+        expect(rendered).toContain(preserved);
+        expect(parse(rendered).proxies).toEqual([subscription, { name: 'dns-out', type: 'dns', 'routing-mark': 10 }]);
+        expect(renderLocalMihomoTemplate(template, [])).toBe(input);
+    });
+
+    it('preserves distinct node names and avoids clashes with template proxies, groups and reserved names', async () => {
+        const template = {
+            ...dual,
+            clashYamlContent: `${dnsOutbound}proxy-groups: [{ name: Proxy, type: select, include-all-proxies: true }]\nrules: ["DST-PORT,53,dns-out", "MATCH,Proxy"]\n`
+        };
         const result = await ProcessorService.renderOutput({
             targetFormat: 'clash',
-            combinedNodeList: ['Node', 'Node', 'Node 2', 'Proxy', 'DIRECT'].map((name, index) =>
+            config: {},
+            combinedNodeList: ['Node', 'Node', 'Node 2', 'Proxy', 'DIRECT', 'dns-out', 'dns-out 2'].map((name, index) =>
                 `trojan://sample@node-${index}.example:443#${encodeURIComponent(name)}`
             ).join('\n'),
             builtinOptions: {
@@ -123,7 +149,10 @@ rules:
             templateSource: { kind: 'custom', value: dual.id },
             storageAdapter: { async get() { return [template]; } }
         });
-        expect(parse(result.content).proxies.map(proxy => proxy.name)).toEqual(['Node', 'Node 3', 'Node 2', 'Proxy 2', 'DIRECT 2']);
+        const parsed = parse(result.content);
+        expect(parsed.proxies.map(proxy => proxy.name)).toEqual(['Node', 'Node 3', 'Node 2', 'Proxy 2', 'DIRECT 2', 'dns-out 3', 'dns-out 2', 'dns-out']);
+        expect(parsed.proxies.at(-1)).toEqual({ name: 'dns-out', type: 'dns' });
+        expect(parsed.rules[0]).toBe('DST-PORT,53,dns-out');
     });
 
     it('persists both variants and round trips them through backup and restore', async () => {

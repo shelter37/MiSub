@@ -416,7 +416,7 @@ describe('handleMisubRequest regression coverage', () => {
 
     it('selects the YAML variant for Mihomo while preserving INI, fallback levels and node-only responses', async () => {
         const ini = '[custom]\ncustom_proxy_group=IniPolicy`select`.*\nruleset=IniPolicy,[]FINAL';
-        const mihomoYaml = 'mixed-port: 7799\nproxy-groups: [{ name: YamlPolicy, type: select, include-all-proxies: true }]\nrules: ["MATCH,YamlPolicy"]';
+        const mihomoYaml = 'mixed-port: 7799\nproxies: [{ name: dns-out, type: dns }]\nproxy-groups: [{ name: YamlPolicy, type: select, include-all-proxies: true }]\nrules: ["DST-PORT,53,dns-out", "MATCH,YamlPolicy"]';
         const profiles = [
             { id: 'dual', transformConfigMode: 'global' },
             { id: 'ini', transformConfigMode: 'custom_template', transformConfig: 'custom:ini' },
@@ -457,12 +457,14 @@ describe('handleMisubRequest regression coverage', () => {
         const [mihomo, yamlHeaders] = await request('dual', '&target=clash', 'ClashMeta');
         expect(mihomo).toContain('MATCH,YamlPolicy');
         expect(mihomo).toContain('mixed-port: 7799');
-        expect(mihomo).toContain('server: example.com');
+        const mihomoProxies = parseYaml(mihomo).proxies;
+        expect(mihomoProxies[0]).toMatchObject({ type: 'trojan', server: 'example.com' });
+        expect(mihomoProxies.at(-1)).toEqual({ name: 'dns-out', type: 'dns' });
         expect(mihomo).not.toContain('IniPolicy');
         expect(yamlHeaders.get('X-MiSub-Template-Mode')).toBe('local-mihomo-yaml');
         const [stash, iniHeaders] = await request('dual', '&target=clash', 'Stash');
         expect(stash).toContain('MATCH,IniPolicy');
-        expect(stash).not.toContain('YamlPolicy');
+        expect(stash).not.toMatch(/YamlPolicy|dns-out/);
         expect(iniHeaders.get('X-MiSub-Template-Mode')).toBe('local-ini');
         expect((await request('dual', '', 'mihomo/1.19'))[0]).toBe(mihomo);
         expect((await request('dual', '&target=mihomo', 'curl/8.0'))[0]).toBe(mihomo);
@@ -484,7 +486,7 @@ describe('handleMisubRequest regression coverage', () => {
 
         const [nodes, nodesHeaders] = await request('dual', '&target=mihomo&list=true', 'curl/8.0');
         expect(nodes).toContain('server: example.com');
-        expect(nodes).not.toMatch(/YamlPolicy|IniPolicy|mixed-port/);
+        expect(nodes).not.toMatch(/YamlPolicy|IniPolicy|mixed-port|dns-out/);
         expect(nodesHeaders.get('X-MiSub-Template-Mode')).toBeNull();
         expect((await request('dual', '&target=nodes', 'ClashMeta'))[0]).toContain('trojan://');
     });

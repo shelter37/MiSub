@@ -244,7 +244,7 @@ Profile 输出链路：
 - `description`：描述，最长 300。
 - `type`：保留原有的 `ini` 值用于兼容，选格式时不依赖此字段。
 - `content`：通用 INI，可留空；非空时须有有效的 INI 段头。
-- `clashYamlContent`：可选，供 Mihomo 优先使用的单文档 YAML 原文；顶层须为映射，不能定义节点来源。
+- `clashYamlContent`：可选，供 Mihomo 优先使用的单文档 YAML 原文。顶层须为映射；`proxies` 中的静态出站追加在订阅节点之后，`proxy-providers` 只允许空映射。
 - `enabled`：是否启用。
 - `createdAt`：创建时间。
 - `updatedAt`：更新时间，保存时刷新。

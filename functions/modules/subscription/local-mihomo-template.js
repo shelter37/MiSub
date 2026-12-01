@@ -1,4 +1,6 @@
-import { isAlias, isMap, isScalar, LineCounter, parseDocument, stringify, visit } from 'yaml';
+import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, stringify, visit } from 'yaml';
+
+const MIHOMO_RESERVED_PROXY_NAMES = ['DIRECT', 'REJECT', 'REJECT-DROP', 'COMPATIBLE', 'PASS', 'PASS-RULE', 'GLOBAL'];
 
 export class MihomoTemplateError extends Error {
     constructor(code, message, field = 'clashYamlContent', position = {}) {
@@ -65,22 +67,25 @@ export function parseLocalMihomoTemplate(content) {
         rootValues.set(resolved.value, value);
     }
 
-    const nodeSources = [
-        ['proxies', value => Array.isArray(value) && value.length === 0],
-        ['proxy-providers', value => value instanceof Map && value.size === 0]
-    ];
-    for (const [field, isEmptyPlaceholder] of nodeSources) {
-        if (config.has(field) && !isEmptyPlaceholder(config.get(field))) {
-            throw invalidField('node-source', `模板不能定义节点来源：${field}`, field);
-        }
+    const providers = config.get('proxy-providers');
+    if (config.has('proxy-providers') && !(providers instanceof Map && providers.size === 0)) {
+        throw invalidField('node-source', '模板不能定义节点来源：proxy-providers', 'proxy-providers');
     }
 
-    const proxyPlaceholder = rootValues.get('proxies');
-    if (proxyPlaceholder?.anchor) {
+    const proxyList = rootValues.get('proxies');
+    const templateProxies = config.has('proxies') ? config.get('proxies') : [];
+    if (!Array.isArray(templateProxies)) {
+        throw invalidField('invalid-shape', 'proxies 必须是出站对象数组', 'proxies', proxyList);
+    }
+    const hasTemplateProxies = templateProxies.length > 0;
+    if (hasTemplateProxies && !isSeq(proxyList)) {
+        throw invalidField('invalid-shape', '非空 proxies 必须直接写在顶层，不能用别名或合并键定义整个列表', 'proxies', proxyList);
+    }
+    if (proxyList?.anchor) {
         visit(document, {
             Alias(_key, alias) {
-                if (alias.resolve(document) === proxyPlaceholder) {
-                    throw invalidField('node-source', '其他字段不能引用节点来源的占位值', 'clashYamlContent', alias);
+                if (alias.resolve(document) === proxyList) {
+                    throw invalidField('node-source', '其他字段不能引用整个 proxies 列表', 'clashYamlContent', alias);
                 }
             }
         });
@@ -100,14 +105,58 @@ export function parseLocalMihomoTemplate(content) {
     if (config.has('rules') && (!Array.isArray(rules) || rules.some(rule => typeof rule !== 'string'))) {
         throw invalidField('invalid-shape', 'rules 必须是规则字符串数组', 'rules');
     }
-    const groupNames = (groups ?? []).map(group => group.get('name')).filter(name => typeof name === 'string');
-    return { content, document, proxyPlaceholder, groupNames };
+    const reservedProxyNames = new Set(MIHOMO_RESERVED_PROXY_NAMES);
+    for (const group of groups ?? []) {
+        const name = group.get('name');
+        if (typeof name === 'string') reservedProxyNames.add(name);
+    }
+    for (const [index, proxy] of templateProxies.entries()) {
+        const field = `proxies[${index}]`;
+        const node = proxyList.items[index];
+        if (!(proxy instanceof Map)) {
+            throw invalidField('invalid-shape', 'proxies 的条目必须是出站对象', field, node);
+        }
+        for (const key of ['name', 'type']) {
+            const value = proxy.get(key);
+            if (typeof value !== 'string' || !value.trim()) {
+                throw invalidField('invalid-shape', `出站的 ${key} 必须是非空字符串`, `${field}.${key}`, node);
+            }
+        }
+        const name = proxy.get('name');
+        if (reservedProxyNames.has(name)) {
+            throw invalidField('invalid-shape', '出站名称不能重复，也不能与策略组或 Mihomo 保留名称相同', `${field}.name`, node);
+        }
+        reservedProxyNames.add(name);
+    }
+    return { content, document, proxyList, hasTemplateProxies, reservedProxyNames };
 }
 
-export function renderLocalMihomoTemplate({ content, document, proxyPlaceholder }, proxies) {
+function insertYamlBlock(content, start, value) {
+    const lineStart = content.lastIndexOf('\n', start - 1) + 1;
+    const indent = content.slice(lineStart, start).match(/ *$/)[0];
+    const newline = content.includes('\r\n') ? '\r\n' : '\n';
+    const block = stringify(value, { lineWidth: 0 }).trimEnd().replaceAll('\n', newline + indent);
+    return content.slice(0, start) + block + newline + indent + content.slice(start);
+}
+
+export function renderLocalMihomoTemplate({ content, document, proxyList, hasTemplateProxies }, proxies) {
     // 只改节点所在的源码范围。Mihomo 对八进制数和字符串保留原始写法有不同的规则。
-    if (proxyPlaceholder) {
-        const [start, end] = proxyPlaceholder.range;
+    if (proxyList) {
+        const [start, end] = proxyList.range;
+        if (hasTemplateProxies) {
+            if (proxies.length === 0) return content;
+            if (!proxyList.flow) return insertYamlBlock(content, start, proxies);
+
+            // 显式转义字符串中的换行，避免改变原有行内列表的缩进。
+            const entries = stringify(proxies, {
+                collectionStyle: 'flow',
+                lineWidth: 0,
+                defaultStringType: 'QUOTE_DOUBLE',
+                defaultKeyType: 'PLAIN',
+                doubleQuotedAsJSON: true
+            }).trimEnd().slice(1, -1).trim();
+            return content.slice(0, start + 1) + ` ${entries},` + content.slice(start + 1);
+        }
         const entries = stringify(proxies, { collectionStyle: 'flow', lineWidth: 0 }).trimEnd();
         return content.slice(0, start) + entries + content.slice(end);
     }
@@ -120,9 +169,5 @@ export function renderLocalMihomoTemplate({ content, document, proxyPlaceholder 
         return content.slice(0, start + 1) + `proxies: ${entries}${separator}` + content.slice(start + 1);
     }
 
-    const lineStart = content.lastIndexOf('\n', start - 1) + 1;
-    const indent = content.slice(lineStart, start).match(/ *$/)[0];
-    const newline = content.includes('\r\n') ? '\r\n' : '\n';
-    const block = stringify({ proxies }, { lineWidth: 0 }).trimEnd().replaceAll('\n', newline + indent);
-    return content.slice(0, start) + block + newline + indent + content.slice(start);
+    return insertYamlBlock(content, start, { proxies });
 }

@@ -6,16 +6,26 @@ MiSub 按订阅组设置选定模板；订阅组继承全局时才使用全局�
 
 ### Clash / Mihomo YAML
 
-选择编辑器的「Clash / Mihomo YAML」标签页，可以直接填写 `dns`、`hosts`、`sniffer`、`tun`、`rule-providers`、`sub-rules` 和其他 Mihomo 配置。MiSub 仅注入当前订阅的节点，模板不能定义顶层 `proxies` 或 `proxy-providers`（可以保留 `[]` 或 `{}` 空占位）。策略组可以引用已有节点、策略组或 `DIRECT`，也可以用 `include-all-proxies` 和 `filter`。
+选择编辑器的「Clash / Mihomo YAML」标签页，可以直接填写 `dns`、`hosts`、`sniffer`、`tun`、`rule-providers`、`sub-rules` 和其他 Mihomo 配置。MiSub 会先放入订阅节点，再追加模板顶层 `proxies` 里的出站。整个列表须直接写在顶层，每项须有 `name` 和 `type`；模板出站名称须唯一，且不能与策略组或 Mihomo 保留名称冲突。同名的订阅节点会加数字后缀，规则仍可按原名引用模板出站。顶层 `proxy-providers` 只允许空映射。
+
+策略组可引用出站、其他策略组或 `DIRECT`。`include-all-proxies` 也会包含模板出站；如果不想让用户在策略组里选到 `dns-out`，可像下面这样按名称排除。
 
 ```yaml
 mode: rule
+dns:
+  enable: true
+  nameserver: [1.1.1.1]
+proxies:
+  - name: dns-out
+    type: dns
 proxy-groups:
   - name: 节点选择
     type: select
     include-all-proxies: true
+    exclude-filter: '^dns-out$'
     empty-fallback: DIRECT
 rules:
+  - DST-PORT,53,dns-out
   - IP-CIDR,192.0.2.0/24,DIRECT,no-resolve
   - MATCH,节点选择
 ```

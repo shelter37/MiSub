@@ -97,8 +97,8 @@ function buildTemplateProxies(nodeList, options, deduplicate = deduplicateProxyN
     return proxies;
 }
 
-function deduplicateLocalMihomoProxyNames(proxies, groupNames) {
-    const used = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'COMPATIBLE', 'PASS', 'PASS-RULE', 'GLOBAL', ...groupNames]);
+function deduplicateLocalMihomoProxyNames(proxies, reservedProxyNames) {
+    const used = new Set(reservedProxyNames);
     const reserved = new Set(proxies.map(proxy => proxy.name));
     const nextSuffix = new Map();
     for (const proxy of proxies) {
@@ -192,7 +192,7 @@ export class ProcessorService {
             }
             if (template) {
                 const proxies = buildTemplateProxies(combinedNodeList, builtinOptions, nodes => {
-                    deduplicateLocalMihomoProxyNames(nodes, template.groupNames);
+                    deduplicateLocalMihomoProxyNames(nodes, template.reservedProxyNames);
                 });
                 headers['X-MiSub-Template-Mode'] = 'local-mihomo-yaml';
                 return {
