@@ -333,15 +333,16 @@ describe('handleMisubRequest regression coverage', () => {
     });
 
     it.each([
-        ['Shadowrocket', '', 'Shadowrocket/2000', true],
-        ['fallback format', '&target=unknown', 'ClashMeta', true],
-        ['explicit Base64 without traffic data', '&target=base64', 'ClashMeta', false]
-    ])('returns Base64 download headers for %s', async (_, query, userAgent, hasTraffic) => {
+        ['Shadowrocket', '', 'Shadowrocket/2000', true, 12, '12'],
+        ['fallback format', '&target=unknown', 'ClashMeta', true, '12', '12'],
+        ['explicit Base64 without traffic data', '&target=base64', 'ClashMeta', false, 12, null],
+        ['an invalid stored update interval', '&target=base64', 'ClashMeta', true, '每天', '24']
+    ])('returns Base64 download headers for %s', async (_, query, userAgent, hasTraffic, updateInterval, expectedInterval) => {
         const node = 'trojan://pass@example.com:443#HK';
         const traffic = 'upload=10; download=20; total=1000; expire=2000000000';
         createAdapter.mockReturnValue(createStorageAdapter({
             settings: {
-                profileToken: 'profiles', UpdateInterval: 12,
+                profileToken: 'profiles', UpdateInterval: updateInterval,
                 enableFlagEmoji: false, enableTrafficNode: false, enableAccessLog: false,
                 defaultPrefixSettings: { enableSubscriptions: false, enableManualNodes: false }
             },
@@ -372,7 +373,7 @@ describe('handleMisubRequest regression coverage', () => {
             "attachment; filename=\"____\"; filename*=utf-8''%E4%BA%B2%E5%8F%8B%E8%8A%82%E7%82%B9"
         );
         expect(response.headers.get('Subscription-Userinfo')).toBe(hasTraffic ? traffic : null);
-        expect(response.headers.get('Profile-Update-Interval')).toBe(hasTraffic ? '12' : null);
+        expect(response.headers.get('Profile-Update-Interval')).toBe(expectedInterval);
     });
 
     it.each([

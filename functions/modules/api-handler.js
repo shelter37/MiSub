@@ -56,6 +56,20 @@ async function getStorageAdapter(env) {
     return StorageFactory.createAdapter(env, storageType);
 }
 
+function getProtectedSubscriptionCacheKeys(subscriptions) {
+    const keys = [];
+    for (const sub of Array.isArray(subscriptions) ? subscriptions : []) {
+        if (sub?.enableNodeCache !== true) continue;
+        try {
+            keys.push(buildSubscriptionNodeCacheKey(sub));
+        } catch (error) {
+            // 无法编码的历史 ID 没有可读取的缓存键，仍需继续清理其他缓存。
+            if (!(error instanceof URIError)) throw error;
+        }
+    }
+    return keys;
+}
+
 function isSimpleArrayDiff(diff) {
     if (!diff || typeof diff !== 'object') return false;
     const allowedKeys = ['added', 'updated', 'removed'];
@@ -369,9 +383,7 @@ export async function handleMisubsSave(request, env) {
 
         // 步骤6.5: 清除节点缓存（订阅变动后确保拉取最新数据）
         try {
-            const preserveKeys = (Array.isArray(finalMisubs) ? finalMisubs : [])
-                .filter(sub => sub?.enableNodeCache === true)
-                .map(sub => buildSubscriptionNodeCacheKey(sub));
+            const preserveKeys = getProtectedSubscriptionCacheKeys(finalMisubs);
             const cacheResult = await clearAllNodeCaches(storageAdapter, { preserveKeys });
             console.info(`[API] Cleared ${cacheResult.cleared} node caches after subscription update, preserved ${cacheResult.skipped || 0}`);
         } catch (cacheError) {
@@ -523,9 +535,7 @@ export async function handleSettingsSave(request, env) {
         // 设置变更后清理聚合缓存，保留启用了保护性缓存的单源节点。
         try {
             const subscriptions = await storageAdapter.getAllSubscriptions();
-            const preserveKeys = subscriptions
-                .filter(sub => sub?.enableNodeCache === true)
-                .map(sub => buildSubscriptionNodeCacheKey(sub));
+            const preserveKeys = getProtectedSubscriptionCacheKeys(subscriptions);
             await clearAllNodeCaches(storageAdapter, { preserveKeys });
         } catch (cacheError) {
             console.warn('[API] Failed to clear node caches:', cacheError.message);

@@ -258,14 +258,32 @@ function joinWebdavPath(base, path) {
     return [trimmedBase, ...parts].join('/');
 }
 
-function normalizeWebdavHref(endpoint, href) {
+function normalizeWebdavPathname(pathname) {
+    // 按段统一编码，保留路径分隔符和段内已编码斜杠的区别。
+    return pathname.split('/').map(part => encodeURIComponent(decodeURIComponent(part))).join('/');
+}
+
+function normalizeWebdavHref(origin, endpointPath, collectionPrefix, href) {
     try {
-        const url = new URL(href.trim().replace(/&amp;/gi, '&'), `${endpoint.origin}/`);
-        const basePath = endpoint.pathname.replace(/\/+$/, '');
-        if (url.origin !== endpoint.origin || !url.pathname.startsWith(`${basePath}/`)) return null;
+        const rawHref = href.trim().replace(/&amp;/gi, '&');
+        const url = new URL(rawHref, `${origin}/`);
+        if (url.origin !== origin) return null;
+
+        const pathname = normalizeWebdavPathname(url.pathname);
+        const relativePrefix = collectionPrefix.slice(endpointPath.length);
+        let relativePath;
+        if (pathname.startsWith(collectionPrefix)) {
+            relativePath = pathname.slice(endpointPath.length);
+        } else {
+            // 部分服务器返回相对端点的路径，只接受当前备份目录的直接子项。
+            const hasAuthorityOrScheme = /^(?:[a-z][a-z\d+.-]*:|[/\\]{2})/i.test(rawHref);
+            if (hasAuthorityOrScheme || !pathname.startsWith(relativePrefix)
+                || pathname.slice(relativePrefix.length).includes('/')) return null;
+            relativePath = pathname;
+        }
 
         // 列表返回相对端点的路径，恢复时由 joinWebdavPath 重新编码并拼接。
-        const parts = url.pathname.slice(basePath.length + 1).split('/').map(decodeURIComponent);
+        const parts = relativePath.slice(1).split('/').map(decodeURIComponent);
         if (parts.some(part => part.includes('/'))) return null;
         return `/${parts.join('/')}`;
     } catch {
@@ -446,9 +464,12 @@ export async function listWebdavBackupFiles(env) {
     if (!response.ok) throw new Error(`列出 WebDAV 备份失败: HTTP ${response.status}`);
 
     const xml = await response.text();
-    const endpoint = new URL(config.endpoint);
+    const endpointPath = normalizeWebdavPathname(new URL(config.endpoint).pathname).replace(/\/+$/, '');
+    const collection = new URL(joinWebdavPath(config.endpoint, remoteDir || '/'));
+    const collectionPrefix = `${normalizeWebdavPathname(collection.pathname).replace(/\/+$/, '')}/`;
+    if (!collectionPrefix.startsWith(`${endpointPath}/`)) return [];
     const hrefs = Array.from(xml.matchAll(/<[^:>]*:?href[^>]*>([^<]+)<\/[^:>]*:?href>/gi))
-        .map(match => normalizeWebdavHref(endpoint, match[1]));
+        .map(match => normalizeWebdavHref(collection.origin, endpointPath, collectionPrefix, match[1]));
     const files = hrefs
         .filter(href => href?.endsWith('.json') && href.includes(BACKUP_FILENAME_PREFIX))
         .map(href => ({

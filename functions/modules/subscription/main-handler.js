@@ -175,8 +175,10 @@ function buildBase64ResponseHeaders(context, subscriptions, subName, cacheHeader
     });
     const userInfoHeader = buildUserInfoHeaderFromSubscriptions(context, subscriptions);
     if (userInfoHeader) {
+        const rawInterval = context.config.UpdateInterval;
+        const interval = typeof rawInterval === 'string' || typeof rawInterval === 'number' ? Number(rawInterval) : NaN;
         headers.set('Subscription-Userinfo', userInfoHeader);
-        headers.set('Profile-Update-Interval', String(context.config.UpdateInterval || 24));
+        headers.set('Profile-Update-Interval', String(Number.isFinite(interval) && interval > 0 ? interval : 24));
     }
     return headers;
 }

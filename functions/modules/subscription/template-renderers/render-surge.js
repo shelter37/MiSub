@@ -1,5 +1,10 @@
 import { urlsToClashProxies } from '../../../utils/url-to-clash.js';
 import { normalizeUnifiedTemplateModel } from '../template-model.js';
+import { pruneEmptyGroups } from '../template-processor.js';
+
+const automaticGroupTypes = new Set(['url-test', 'fallback', 'load-balance']);
+const staticPolicies = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS']);
+const isStaticPolicy = name => staticPolicies.has(String(name).toUpperCase());
 
 function buildProxyLine(proxy) {
     const type = String(proxy.type || '').toLowerCase();
@@ -139,10 +144,7 @@ function buildProxyLine(proxy) {
 
 function buildProxyGroupLine(group) {
     const type = String(group.type || 'select').toLowerCase();
-    const rawMembers = Array.isArray(group.members) ? group.members.filter(Boolean) : [];
-    const members = (['url-test', 'fallback', 'load-balance'].includes(type)
-        ? rawMembers.filter(member => !['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS'].includes(String(member).toUpperCase()))
-        : rawMembers).join(', ');
+    const members = group.members.join(', ');
     // 正则已经展开成成员列表，Surge 的 policy-path 只接受外部文件或 URL。
     const hasFilters = Array.isArray(group.filters) && group.filters.length > 0;
     if (type === 'url-test' || type === 'fallback' || (type === 'load-balance' && hasFilters)) {
@@ -155,6 +157,51 @@ function buildProxyGroupLine(group) {
     return `${group.name} = ${type === 'load-balance' ? type : 'select'}, ${members}`;
 }
 
+function buildProxyLinesAndResolvePolicies(model, proxies, regexMembersByGroup) {
+    const proxyLines = [];
+    const aliasByName = new Map();
+    const proxyNames = new Set();
+    const groupNames = new Set(model.groups.map(group => group.name));
+    const usedNames = new Set(groupNames);
+    for (const proxy of proxies) {
+        if (!proxy) continue;
+        const originalName = proxy.name || proxy.tag || 'Untitled';
+        proxyNames.add(originalName);
+        const baseName = String(originalName).replace(/,/g, ' ').replace(/=/g, '-').replace(/\s+/g, ' ').trim() || 'Untitled';
+        let name = baseName;
+        for (let suffix = 1; usedNames.has(name) || isStaticPolicy(name); suffix++) name = `${baseName}_${suffix}`;
+        const line = buildProxyLine({ ...proxy, name });
+        if (!line) continue;
+        usedNames.add(name);
+        aliasByName.set(originalName, name);
+        proxyLines.push(line);
+    }
+
+    // 模板先用原始名称匹配正则；输出时只引用实际存在的节点及其 Surge 名称。
+    const resolvePolicy = name => {
+        if (groupNames.has(name) || isStaticPolicy(name)) return name;
+        return aliasByName.get(name) || (proxyNames.has(name) ? null : name);
+    };
+    model.groups = model.groups.map(group => {
+        const isAutomatic = automaticGroupTypes.has(String(group.type || '').toLowerCase());
+        const membership = regexMembersByGroup?.get(group.name);
+        const members = new Set();
+        for (const name of Array.isArray(group.members) ? group.members : []) {
+            const isRegexMatch = membership?.matched.has(name);
+            // 同名时，显式的 [] 引用仍指向策略组；正则匹配始终指向节点。
+            if (name !== group.name && (!isRegexMatch || membership.explicit.has(name))) {
+                const policy = resolvePolicy(name);
+                if (policy && (!isAutomatic || !isStaticPolicy(policy))) members.add(policy);
+            }
+            if (isRegexMatch && aliasByName.has(name)) members.add(aliasByName.get(name));
+        }
+        return { ...group, members: [...members] };
+    });
+    model.rules = model.rules.map(rule => ({ ...rule, policy: resolvePolicy(rule.policy) })).filter(rule => rule.policy);
+    pruneEmptyGroups(model);
+    return proxyLines;
+}
+
 function buildRuleLine(rule) {
     const type = String(rule.type || '').toUpperCase();
     if (!type) return null;
@@ -164,7 +211,7 @@ function buildRuleLine(rule) {
     return `${type},${rule.value},${rule.policy}`;
 }
 
-export function renderSurgeFromTemplateModel(model, options = {}) {
+export function renderSurgeFromTemplateModel(model, options = {}, regexMembersByGroup) {
     const normalizedModel = normalizeUnifiedTemplateModel(model);
     const nodeList = typeof options.nodeList === 'string' ? options.nodeList : '';
     const proxyUrls = nodeList
@@ -175,11 +222,8 @@ export function renderSurgeFromTemplateModel(model, options = {}) {
         ? normalizedModel.proxies
         : urlsToClashProxies(proxyUrls, options);
 
-    const proxyLines = proxies.map(buildProxyLine).filter(Boolean);
-    const groupLines = normalizedModel.groups
-        .filter(group => Array.isArray(group.members) && group.members.length > 0)
-        .map(buildProxyGroupLine)
-        .filter(Boolean);
+    const proxyLines = buildProxyLinesAndResolvePolicies(normalizedModel, proxies, regexMembersByGroup);
+    const groupLines = normalizedModel.groups.map(buildProxyGroupLine);
     const ruleLines = normalizedModel.rules.map(buildRuleLine).filter(Boolean);
 
     return [

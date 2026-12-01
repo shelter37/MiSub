@@ -51,15 +51,17 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-it('keeps only opted-in single-source node caches when saving settings', async () => {
+it.each([false, true])('keeps only opted-in caches when saving settings (malformed ID: %s)', async (hasMalformedId) => {
     const protectedKey = buildSubscriptionNodeCacheKey(SUB);
     const optedOut = { ...SUB, id: 'opted-out', enableNodeCache: false };
     const optedOutKey = buildSubscriptionNodeCacheKey(optedOut);
     const aggregateKey = generateCacheKey('profile', 'profile');
     const cached = JSON.stringify({ nodes: NODES, nodeCount: NODES.length });
+    const subscriptions = [SUB, optedOut];
+    if (hasMalformedId) subscriptions.push({ ...SUB, id: 'legacy-\uD800' });
     const values = new Map([
         [KV_KEY_SETTINGS, '{}'],
-        [KV_KEY_SUBS, JSON.stringify([SUB, optedOut])],
+        [KV_KEY_SUBS, JSON.stringify(subscriptions)],
         [protectedKey, cached],
         [optedOutKey, cached],
         [aggregateKey, cached]

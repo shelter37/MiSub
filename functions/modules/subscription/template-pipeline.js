@@ -73,8 +73,9 @@ export function renderSurgeFromIniTemplate(templateText, options = {}) {
         ...options,
         proxies
     });
-    model = applySmartModelOptimizations(model);
-    return renderSurgeFromTemplateModel(model, options);
+    const regexMembersByGroup = new Map();
+    model = applySmartModelOptimizations(model, { regexMembersByGroup });
+    return renderSurgeFromTemplateModel(model, options, regexMembersByGroup);
 }
 
 export function renderLoonFromIniTemplate(templateText, options = {}) {

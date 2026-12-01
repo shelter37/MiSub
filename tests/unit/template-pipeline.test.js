@@ -243,6 +243,55 @@ MATCH,节点选择
         expect(rendered).not.toContain('policy-path=');
     });
 
+    it('keeps Surge regex groups in sync with the proxy definitions actually emitted', () => {
+        const template = [
+            '[custom]',
+            'custom_proxy_group=Pick`url-test`.*`http://www.gstatic.com/generate_204`300,,50',
+            'custom_proxy_group=Unsupported`url-test`^VLESS`http://www.gstatic.com/generate_204`300,,50',
+            'custom_proxy_group=NoMatch`fallback`[]DIRECT`^Missing$`http://www.gstatic.com/generate_204`300,,50',
+            'custom_proxy_group=Select`select`[]Pick`[]Unsupported`[]NoMatch`[]DIRECT',
+            'ruleset=Unsupported,[]DOMAIN-SUFFIX,skip.example',
+            'ruleset=Select,[]FINAL'
+        ].join('\n');
+        const node = { server: 'proxy.example', port: 443, password: 'test' };
+        const rendered = renderSurgeFromIniTemplate(template, {
+            proxies: [
+                { ...node, name: 'US, West', type: 'trojan' },
+                { ...node, name: 'US West', type: 'trojan' },
+                { ...node, name: 'VLESS-01', type: 'vless' }
+            ],
+            targetFormat: 'surge',
+            ruleLevel: 'none'
+        });
+
+        expect(rendered).toContain('US West = trojan');
+        expect(rendered).toContain('US West_1 = trojan');
+        expect(rendered).toContain('Pick = url-test, US West, US West_1, url=');
+        expect(rendered).toContain('Select = select, Pick, DIRECT');
+        expect(rendered).toContain('FINAL,Select');
+        expect(rendered).not.toMatch(/VLESS-01|Unsupported|NoMatch|skip\.example/);
+    });
+
+    it.each(['JP-01', 'DIRECT', 'direct'])('uses the actual proxy for a regex match on the reserved name %s', name => {
+        const groupName = name === 'JP-01' ? name : 'Auto';
+        const template = [
+            '[custom]',
+            `custom_proxy_group=${groupName}\`url-test\`(^${name}$)\`http://www.gstatic.com/generate_204\`300,,50`,
+            `custom_proxy_group=Select\`select\`[]${groupName}\`(^${name}$)`,
+            'ruleset=Select,[]FINAL'
+        ].join('\n');
+        const rendered = renderSurgeFromIniTemplate(template, {
+            proxies: [{ name, type: 'trojan', server: 'proxy.example', port: 443, password: 'test' }],
+            targetFormat: 'surge',
+            ruleLevel: 'none'
+        });
+
+        expect(rendered).toContain(`${name}_1 = trojan`);
+        expect(rendered).toContain(`${groupName} = url-test, ${name}_1, url=`);
+        expect(rendered).toContain(`Select = select, ${groupName}, ${name}_1`);
+        expect(rendered).toContain('FINAL,Select');
+    });
+
     it('should render loon and quanx config sections from ACL4SSR custom template', () => {
         const builtinTemplate = getBuiltinTemplate('clash_acl4ssr_full');
         const nodeList = [

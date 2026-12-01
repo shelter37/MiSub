@@ -4,19 +4,29 @@ import { groupNodeLinesByRegion } from './region-groups.js';
  * 解析并扩展策略组中的正则过滤器
  * @param {Object} model - 统一模板模型
  */
-function resolveGroupFilters(model) {
+function resolveGroupFilters(model, regexMembersByGroup) {
     const proxyNames = model.proxies.map(p => p.name || p.tag).filter(Boolean);
     if (proxyNames.length === 0) return;
 
     model.groups.forEach(group => {
+        let membership;
+        if (regexMembersByGroup) {
+            membership = regexMembersByGroup.get(group.name) || { explicit: new Set(), matched: new Set() };
+            group.members?.forEach(member => membership.explicit.add(member));
+            regexMembersByGroup.set(group.name, membership);
+        }
         if (!Array.isArray(group.filters) || group.filters.length === 0) return;
 
         group.members = group.members || [];
         const currentMembers = new Set(group.members);
+        const addMatch = name => {
+            currentMembers.add(name);
+            membership?.matched.add(name);
+        };
 
         group.filters.forEach(filter => {
             if (filter === '.*') {
-                proxyNames.forEach(name => currentMembers.add(name));
+                proxyNames.forEach(addMatch);
                 return;
             }
 
@@ -24,7 +34,7 @@ function resolveGroupFilters(model) {
                 const regex = new RegExp(filter, 'i');
                 proxyNames.forEach(name => {
                     if (regex.test(name)) {
-                        currentMembers.add(name);
+                        addMatch(name);
                     }
                 });
             } catch (e) {
@@ -40,7 +50,7 @@ function resolveGroupFilters(model) {
  * 递归修剪所有成员为空的策略组，并清理相关引用
  * @param {Object} model - 统一模板模型
  */
-function pruneEmptyGroups(model) {
+export function pruneEmptyGroups(model) {
     let changed = true;
     while (changed) {
         changed = false;
@@ -194,11 +204,11 @@ function pruneInvalidMembers(model) {
  * 包含：自动解析过滤器、注入地区组、展开占位符、清理无效引用及空组
  * @param {Object} model - 统一模板模型
  */
-export function applySmartModelOptimizations(model) {
+export function applySmartModelOptimizations(model, { regexMembersByGroup } = {}) {
     const { ruleLevel } = model.meta;
     
     // 1. 执行现有的正则过滤器解析 (始终执行)
-    resolveGroupFilters(model);
+    resolveGroupFilters(model, regexMembersByGroup);
 
     // 2. 检查等级。如果是 none (完全禁用)，我们只执行占位符展开和清理，不进行智能注入。
     const normalizedLevel = (ruleLevel || '').toLowerCase();
