@@ -258,6 +258,21 @@ function joinWebdavPath(base, path) {
     return [trimmedBase, ...parts].join('/');
 }
 
+function normalizeWebdavHref(endpoint, href) {
+    try {
+        const url = new URL(href.trim().replace(/&amp;/gi, '&'), `${endpoint.origin}/`);
+        const basePath = endpoint.pathname.replace(/\/+$/, '');
+        if (url.origin !== endpoint.origin || !url.pathname.startsWith(`${basePath}/`)) return null;
+
+        // 列表返回相对端点的路径，恢复时由 joinWebdavPath 重新编码并拼接。
+        const parts = url.pathname.slice(basePath.length + 1).split('/').map(decodeURIComponent);
+        if (parts.some(part => part.includes('/'))) return null;
+        return `/${parts.join('/')}`;
+    } catch {
+        return null;
+    }
+}
+
 function toBasicAuth(username, password) {
     const raw = `${username || ''}:${password || ''}`;
     if (typeof btoa === 'function') {
@@ -431,11 +446,11 @@ export async function listWebdavBackupFiles(env) {
     if (!response.ok) throw new Error(`列出 WebDAV 备份失败: HTTP ${response.status}`);
 
     const xml = await response.text();
+    const endpoint = new URL(config.endpoint);
     const hrefs = Array.from(xml.matchAll(/<[^:>]*:?href[^>]*>([^<]+)<\/[^:>]*:?href>/gi))
-        .map(match => decodeURIComponent(match[1] || ''));
+        .map(match => normalizeWebdavHref(endpoint, match[1]));
     const files = hrefs
-        .map(href => href.replace(/^https?:\/\/[^/]+/i, ''))
-        .filter(href => href.endsWith('.json') && href.includes(BACKUP_FILENAME_PREFIX))
+        .filter(href => href?.endsWith('.json') && href.includes(BACKUP_FILENAME_PREFIX))
         .map(href => ({
             path: href,
             name: href.split('/').filter(Boolean).pop()
